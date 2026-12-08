@@ -79,10 +79,13 @@ function note(parent, text) {
 
 /* ----------------------------------------------------------------- fetching */
 
-async function fetchCity(name, start, end) {
-  const url = `/api/weather?city=${encodeURIComponent(name)}` +
-              `&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`;
-  const res = await fetch(url);
+async function fetchCity(place, start, end) {
+  const params = new URLSearchParams({ city: place.name, start, end });
+  if (place.lat != null) {
+    params.set("lat", place.lat.toFixed(4));
+    params.set("lon", place.lon.toFixed(4));
+  }
+  const res = await fetch(`/api/weather?${params}`);
   let body;
   try {
     body = await res.json();
@@ -106,16 +109,34 @@ function setStatus(banners) {
 
 /* -------------------------------------------------------------- form submit */
 
+const pickers = [
+  { name: "Paris", region: "Île-de-France, France", lat: 48.85341, lon: 2.3488 },
+  { name: "Madrid", region: "Madrid, Spain", lat: 40.4165, lon: -3.70256 },
+  { name: "Berlin", region: "State of Berlin, Germany", lat: 52.52437, lon: 13.41053 },
+].map((place, i) => new PlacePicker($(`#city${i + 1}`), $(`#resolved${i + 1}`), place));
+
 function readForm() {
-  const names = [$("#city1").value.trim(), $("#city2").value.trim()];
-  const useThird = $("#add-third").checked && $("#city3").value.trim();
-  if (useThird) names.push($("#city3").value.trim());
-  return { start: $("#start-date").value, end: $("#end-date").value, names };
+  const used = pickers.slice(0, 2);
+  if ($("#add-third").checked && $("#city3").value.trim()) used.push(pickers[2]);
+  return { start: $("#start-date").value, end: $("#end-date").value, used };
+}
+
+/** Resolve every picker, stopping at the first that needs the user to choose. */
+async function choosePlaces(used) {
+  const places = [];
+  for (const picker of used) {
+    const place = await picker.resolve();
+    if (!place) return null;
+    places.push(place);
+  }
+  // Two Méridas would be indistinguishable in the charts: spell those out.
+  return places.map((p) => (places.filter((q) => q.name === p.name).length > 1 && p.region
+    ? { ...p, name: `${p.name}, ${p.region}` } : p));
 }
 
 async function onSubmit(event) {
   event.preventDefault();
-  const { start, end, names } = readForm();
+  const { start, end, used } = readForm();
 
   if (!start || !end) {
     setStatus([{ cls: "error", text: "Please pick a start and end date." }]);
@@ -125,39 +146,32 @@ async function onSubmit(event) {
     setStatus([{ cls: "error", text: "End date must be after start date." }]);
     return;
   }
-  if (names.some((n) => !n)) {
+  if (used.some((p) => !p.input.value.trim())) {
     setStatus([{ cls: "error", text: "Please enter a name for every city." }]);
     return;
   }
 
   $("#submit-btn").disabled = true;
+  const places = await choosePlaces(used);
+  if (!places) {
+    $("#submit-btn").disabled = false;
+    setStatus([{ cls: "error", text: "Choose each city from the suggestions so we compare the right places." }]);
+    return;
+  }
+  const names = places.map((p) => p.name);
   setStatus([{ cls: "loading", text: `Fetching weather for ${names.join(", ")}…` }]);
-  ["#resolved1", "#resolved2", "#resolved3"].forEach((s) => { $(s).textContent = ""; $(s).classList.remove("error"); });
 
   // Stagger the per-city requests: firing 2-3 cold serverless invocations at
   // the exact same instant means 2-3 bursts of upstream API calls from the same
   // shared IP, which is what trips Open-Meteo's rate limiter.
-  const settled = await Promise.allSettled(names.map((n, i) =>
-    new Promise((r) => setTimeout(r, i * 400)).then(() => fetchCity(n, start, end))));
+  const settled = await Promise.allSettled(places.map((p, i) =>
+    new Promise((r) => setTimeout(r, i * 400)).then(() => fetchCity(p, start, end))));
 
   const errors = [];
   const ok = [];
   settled.forEach((result, i) => {
-    const target = $(`#resolved${i + 1}`);
-    if (result.status === "fulfilled") {
-      const d = result.value;
-      ok.push(d);
-      if (target) {
-        target.classList.remove("error");
-        target.textContent = `resolved as ${d.lat.toFixed(4)}, ${d.lon.toFixed(4)}`;
-      }
-    } else {
-      errors.push(`${names[i]}: ${result.reason.message}`);
-      if (target) {
-        target.classList.add("error");
-        target.textContent = result.reason.message;
-      }
-    }
+    if (result.status === "fulfilled") ok.push(result.value);
+    else errors.push(`${names[i]}: ${result.reason.message}`);
   });
 
   $("#submit-btn").disabled = false;
@@ -170,6 +184,8 @@ async function onSubmit(event) {
   cityData = ok.map((d, i) => ({ ...d, color: PALETTE[i].line, fill: PALETTE[i].fill }));
 
   const warnings = [];
+  cityData.filter((c) => c.dataFrom).forEach((c) =>
+    warnings.push(`${c.city}: using weather data for ${c.dataFrom}, less than 15 km away.`));
   cityData.forEach((c) => (c.warnings || []).forEach((w) => warnings.push(`${c.city}: ${w}`)));
   setStatus(warnings.map((text) => ({ cls: "info", text })));
 
@@ -194,7 +210,7 @@ function renderMap() {
     mode: "markers+text",
     lat: cityData.map((c) => c.lat),
     lon: cityData.map((c) => c.lon),
-    text: cityData.map((c) => c.city),
+    text: cityData.map((c) => c.city.split(",")[0]), // full names get clipped at the edges
     textposition: "top center",
     textfont: { color: dark ? "#c9ced6" : "#1a1d21" },
     marker: { size: 10, color: cityData.map((c) => c.color) },

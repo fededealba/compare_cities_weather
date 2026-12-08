@@ -33,16 +33,16 @@
 
         <label for="city1">City 1</label>
         <input type="text" id="city1" value="Paris" autocomplete="off" />
-        <p class="resolved" id="resolved1"></p>
+        <p class="resolved" id="resolved1" aria-live="polite"></p>
 
         <label for="city2">City 2</label>
         <input type="text" id="city2" value="Madrid" autocomplete="off" />
-        <p class="resolved" id="resolved2"></p>
+        <p class="resolved" id="resolved2" aria-live="polite"></p>
 
         <div id="city3-wrap" hidden>
           <label for="city3">City 3</label>
           <input type="text" id="city3" value="Berlin" autocomplete="off" />
-          <p class="resolved" id="resolved3"></p>
+          <p class="resolved" id="resolved3" aria-live="polite"></p>
         </div>
 
         <button type="submit" id="submit-btn">Compare</button>
@@ -92,9 +92,10 @@
 
   <footer class="site-footer">
     <p>Weather from <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>,
-       geocoding from <a href="https://nominatim.openstreetmap.org" target="_blank" rel="noopener">OpenStreetMap Nominatim</a>.</p>
+       place search from Open-Meteo and <a href="https://www.geonames.org" target="_blank" rel="noopener">GeoNames</a>.</p>
   </footer>
 
+  <script src="/places.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

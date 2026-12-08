@@ -90,7 +90,7 @@ def _distance_km(lat1, lon1, lat2, lon2):
     return 6371.0 * math.hypot(x, y)
 
 
-def _nearest_cached(lat, lon):
+def nearest_cached(lat, lon):
     """The cached city within ``_SAME_PLACE_KM`` of a point, or None."""
     cache = _read_city_cache()
     if cache is None:
@@ -156,6 +156,12 @@ def _open_meteo_geocode(query):
     raise last_error
 
 
+def same_name(a, b):
+    """Loosely, whether two names are the same city: 'Mérida' ~ 'Merida, mexico'."""
+    a, b = (normalize_city_key(name.split(',')[0]) for name in (a, b))
+    return f'{a} '.startswith(f'{b} ') or f'{b} '.startswith(f'{a} ')
+
+
 def resolve(city_name):
     """Return ``(cache_name, lat, lon, from_cache)`` for a city name.
 
@@ -178,7 +184,7 @@ def resolve(city_name):
 
     result = _open_meteo_geocode(city_name)
     lat, lon = float(result['latitude']), float(result['longitude'])
-    nearby = _nearest_cached(lat, lon)
+    nearby = nearest_cached(lat, lon)
     if nearby is not None:
         return nearby[0], nearby[1], nearby[2], True
     _try_write_cache(city_name, lat, lon)

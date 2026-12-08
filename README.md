@@ -11,6 +11,7 @@ original **Streamlit** version is still in the repo as [`app.py`](app.py).
 ## 🚀 Features
 
 - 📍 Compare 2 or 3 cities side-by-side
+- 🔎 City search with suggestions, so you can see region and country before comparing
 - 📅 Pick a date range for the historical baseline
 - 📊 Monthly temperature, humidity, rainfall and sunshine, with 10th–90th percentile bands
 - ☀️ Daytime-only temperatures, using just the hours between local sunrise and sunset
@@ -115,6 +116,7 @@ city (`Paris, France`) uses that city's files.
 ```
 ├── public/             # Static frontend served at /
 │   ├── index.html
+│   ├── places.js       # City autocomplete (Open-Meteo geocoder, from the browser)
 │   ├── app.js          # Form handling + all the Plotly charts
 │   └── styles.css
 ├── api/                # Vercel serverless functions
