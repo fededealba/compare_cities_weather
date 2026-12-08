@@ -63,6 +63,13 @@ function chartBlock(parent, heading, caption) {
   return chart;
 }
 
+// City names are whatever the user typed; never let them through as markup.
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[ch]);
+}
+
 function note(parent, text) {
   const p = document.createElement("p");
   p.className = "caption";
@@ -309,7 +316,7 @@ function renderRecords(parent) {
     "<tr><th>City</th><th>Record low (°C)</th><th>Coldest day</th>" +
     "<th>Record high (°C)</th><th>Hottest day</th></tr>" +
     rows.map((r) =>
-      `<tr><td>${r.city}</td><td>${r.record_low}</td><td>${r.record_low_date}</td>` +
+      `<tr><td>${escapeHtml(r.city)}</td><td>${r.record_low}</td><td>${r.record_low_date}</td>` +
       `<td>${r.record_high}</td><td>${r.record_high_date}</td></tr>`).join("");
   const scroll = document.createElement("div");
   scroll.className = "table-scroll";
@@ -430,7 +437,7 @@ function renderAverages() {
 
   const html =
     "<tr>" + headCells.map((h) => `<th>${h}</th>`).join("") + "</tr>" +
-    bodyRows.map((r) => "<tr>" + r.map((c) => `<td>${c}</td>`).join("") + "</tr>").join("");
+    bodyRows.map((r) => "<tr>" + r.map((c) => `<td>${escapeHtml(c)}</td>`).join("") + "</tr>").join("");
   $("#averages-table").innerHTML = `<div class="table-scroll"><table class="data">${html}</table></div>`;
 }
 
@@ -584,7 +591,7 @@ function renderCurrent() {
       summaryHost.innerHTML =
         `<div class="table-scroll"><table class="data"><tr>` +
         head.map((h) => `<th>${h}</th>`).join("") + "</tr>" +
-        rows.map((r) => "<tr>" + r.map((v) => `<td>${v}</td>`).join("") + "</tr>").join("") +
+        rows.map((r) => "<tr>" + r.map((v) => `<td>${escapeHtml(v)}</td>`).join("") + "</tr>").join("") +
         "</table></div>";
     }
 
@@ -643,7 +650,7 @@ function renderCurrent() {
     host.innerHTML =
       `<div class="table-scroll"><table class="data"><tr>` +
       head.map((h) => `<th>${h}</th>`).join("") + "</tr>" +
-      precipRows.map((r) => "<tr>" + r.map((v) => `<td>${v}</td>`).join("") + "</tr>").join("") +
+      precipRows.map((r) => "<tr>" + r.map((v) => `<td>${escapeHtml(v)}</td>`).join("") + "</tr>").join("") +
       "</table></div>";
     precipBlock.appendChild(host);
   }

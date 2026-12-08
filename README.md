@@ -77,22 +77,38 @@ CDN-cached.
 time and writes it into `weather_cache/`, so the deployed app serves known cities
 entirely from committed files. It warms, per city:
 
-- the historical baseline (`2010-01-01` → end of last full year) — skipped when already on disk;
-- the current-year range (`Jan 1` → today) — refreshed each run, superseding yesterday's files.
+- the current-year series (`Jan 1` → today) — extended each run by re-downloading
+  only the last 10 days, superseding yesterday's files;
+- the historical baseline (`2010-01-01` → end of last full year) — skipped when
+  already on disk. Each one is ~17 years of daily + hourly data, which Open-Meteo
+  bills as hundreds of calls, so a run adds at most a few (see *New Year* below).
 
 [`.github/workflows/warm-cache.yml`](.github/workflows/warm-cache.yml) runs it
 from GitHub's runners (not Vercel's shared IPs) and commits the result — each run
 triggers one Vercel redeploy:
 
-- **daily** (05:17 UTC) — current-year ranges only; keeps the comparison charts fresh;
-- **weekly** (Mondays) — full run, picking up the historical baseline for any newly added city;
-- **manual** (Actions → *Run workflow*) — full run; pass names to warm just those.
+- **daily** (05:17 UTC) — extends every city's current year, then adds up to 8
+  missing baselines, 10 minutes apart, stopping early if Open-Meteo returns a 429;
+- **manual** (Actions → *Run workflow*) — the same without the limit of 8; pass
+  semicolon-separated names (`Tokyo; Cape Town, ZA`) to warm just those.
 
 The city list is [`scripts/cities.txt`](scripts/cities.txt) (a curated set of
 ~70 world cities) plus everything already in `city_cache.csv` — add a line to
-`cities.txt` and the next weekly (or manual) run resolves and caches it. There's
-a ~5-hour window each day (after midnight UTC, before the job runs) where the
-current-year range shifts by a day and the app fetches that one range live.
+`cities.txt` and the next run resolves and caches it. Until
+the day's run lands, the current-year charts use the newest warmed series (up to
+3 days old) rather than fetching the year live.
+
+**New Year.** On Jan 1 every city's default range (`2010-01-01` → last Dec 31)
+needs a new baseline. The job waits a week for December's last days to land in
+the archive, then adds baselines up to 8 a day, starting with Paris, Madrid and
+Berlin, so all of them take a few weeks. Until a city's turn
+comes, the API serves its previous baseline (one year shorter) with a note,
+rather than fetching 17 years live. Each superseded baseline is deleted once its
+replacement exists.
+
+City names are matched to the cache loosely: case, punctuation and accents are
+ignored, and a name that isn't cached but geocodes to within 15 km of a cached
+city (`Paris, France`) uses that city's files.
 
 ## 📁 Layout
 
@@ -111,9 +127,11 @@ current-year range shifts by a day and the app fetches that one range live.
 │   ├── cache.py        # read/write access to weather_cache/
 │   ├── geocode.py      # city_cache.csv, then Open-Meteo geocoding
 │   └── service.py      # orchestration: assemble one city's payload
+├── tests/              # pytest suite (pip install pytest; python -m pytest)
 ├── scripts/warm_cache.py         # pre-generate weather_cache/ entries
 ├── scripts/cities.txt            # curated city list for the warm job
-├── .github/workflows/warm-cache.yml  # runs it daily / weekly
+├── .github/workflows/warm-cache.yml  # runs it daily
+├── .github/workflows/tests.yml       # runs the tests on push / PR
 ├── app.py              # Original Streamlit app (still works)
 ├── dev_server.py       # Local static + /api server
 ├── city_cache.csv      # Cached city → lat/lon
@@ -138,12 +156,13 @@ series the API returns — those run to megabytes per city and are one request a
 | `*_daytime.csv` | 12 rows: per-calendar-month daylight-only temperature stats |
 | `*_daytime_climatology.csv` | 366 rows: average daytime temperature per day of the year |
 | `*_precip_climatology.csv` | 366 rows: average accumulated rainfall by each day of the year |
-| `*_daytime_daily.csv`, `*_precip_daily.csv` | one row per date — only for `recent/` (current-year) ranges, where they are what the comparison charts plot |
+| `*_daytime_daily.csv`, `*_precip_daily.csv` | one row per date — only for `recent/` (current-year) ranges, where they are what the comparison charts plot (and all the warm job stores there) |
 
-Ranges ending within a week of today go to `weather_cache/recent/` under a
+Ranges reaching into the current year go to `weather_cache/recent/` under a
 filename that includes the end date, so they change every day. The warm-cache
-job rewrites them and prunes the superseded copies; a local Streamlit run may
-also leave files there (safe to `git checkout`).
+job keeps only the two `*_daily` files there for each city, prunes the
+superseded copies, and clears out last year's at New Year. A local Streamlit run
+may also leave files there (safe to `git checkout`).
 
 ## ⚠️ Notes
 

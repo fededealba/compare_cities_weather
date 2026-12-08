@@ -1,3 +1,4 @@
 # Runtime dependencies for the Vercel Python API (api/*.py + weatherlib/).
-pandas
-requests
+# Bounded to the major versions the code is tested against.
+pandas>=3.1,<4
+requests>=2.32,<3

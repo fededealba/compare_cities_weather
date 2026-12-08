@@ -7,6 +7,7 @@ is a plain import target for ``api/weather.py``, ``api/geocode.py`` and the loca
 import json
 import os
 import sys
+import traceback
 from datetime import datetime
 from urllib.parse import urlparse, parse_qs
 
@@ -51,8 +52,10 @@ def resolve(fn, params):
         return 429, {'error': str(exc)}
     except OpenMeteoError as exc:
         return 502, {'error': str(exc)}
-    except Exception as exc:  # noqa: BLE001 - last-resort guard for the function
-        return 500, {'error': f'Unexpected error: {exc}'}
+    except Exception:  # noqa: BLE001 - last-resort guard for the function
+        # Log the details (Vercel keeps function logs); don't hand them to clients.
+        traceback.print_exc()
+        return 500, {'error': 'Unexpected server error. Please try again later.'}
 
 
 def _cache_header(status, cache_seconds):

@@ -3,20 +3,20 @@ name: Warm weather cache
 # Fetches Open-Meteo data ahead of time and commits it, so the deployed Vercel
 # app serves known cities entirely from weather_cache/ with no live API calls.
 # Runs from GitHub's runners (not Vercel's shared IPs) and spaces its requests
-# out to stay under Open-Meteo's rate limits.
+# out to stay under Open-Meteo's free-tier limits.
 #
-#   daily  -> current-year ranges only (fast, keeps the comparison charts fresh)
-#   weekly -> full refresh, including the historical baseline for any new cities
-#   manual -> full; pass names to warm just those
+#   daily  -> extends every city's current-year series, then adds up to 8
+#             missing historical baselines (new cities, or every city right
+#             after New Year), 10 minutes apart to stay under the hourly cap
+#   manual -> same without the budget; pass names to warm just those
 
 on:
   schedule:
     - cron: '17 5 * * *'    # daily 05:17 UTC
-    - cron: '43 4 * * 1'    # Mondays 04:43 UTC
   workflow_dispatch:
     inputs:
       cities:
-        description: 'Space-separated city names (blank = cities.txt + city_cache.csv)'
+        description: 'Semicolon-separated city names, e.g. "Tokyo; Cape Town, ZA" (blank = cities.txt + city_cache.csv)'
         required: false
         default: ''
 
@@ -27,12 +27,13 @@ concurrency:
 jobs:
   warm:
     runs-on: ubuntu-latest
+    timeout-minutes: 330
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
@@ -42,11 +43,18 @@ jobs:
       - name: Warm the cache
         id: warm
         continue-on-error: true
+        # Leave time for the commit step: a timed-out job would lose everything.
+        timeout-minutes: 300
+        env:
+          CITIES: ${{ github.event.inputs.cities }}
         run: |
-          if [ "${{ github.event.schedule }}" = "17 5 * * *" ]; then
-            python scripts/warm_cache.py --current-year-only
+          if [ -n "$CITIES" ]; then
+            IFS=';' read -ra NAMES <<< "$CITIES"
+            python scripts/warm_cache.py "${NAMES[@]}"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            python scripts/warm_cache.py --historical-budget 8 --historical-pause 600
           else
-            python scripts/warm_cache.py ${{ github.event.inputs.cities }}
+            python scripts/warm_cache.py
           fi
 
       - name: Commit any changes
@@ -54,13 +62,19 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add weather_cache city_cache.csv
+          git add -A weather_cache city_cache.csv
           if git diff --cached --quiet; then
             echo "No cache changes."
-          else
-            git commit -m "Warm weather cache ($(date -u +%Y-%m-%d))"
-            git push
+            exit 0
           fi
+          git commit -m "Warm weather cache ($(date -u +%Y-%m-%d))"
+          # Something else may have been pushed during the run; rebase onto it
+          # rather than throw the run's work away.
+          for attempt in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            sleep $((attempt * 10))
+          done
+          exit 1
 
       # Surface a partial failure (some cities couldn't be warmed) without losing
       # the cities that did succeed -- those were committed by the step above.

@@ -1,7 +1,7 @@
 """GET /api/geocode?city=Paris  ->  { city, lat, lon, cached }
 
 Resolves a place name to coordinates, checking the committed ``city_cache.csv``
-before falling back to Nominatim.
+before falling back to Open-Meteo's geocoder (see ``weatherlib/geocode.py``).
 """
 import os as _os, sys as _sys
 _sys.path[:0] = [_os.path.dirname(__file__), _os.path.dirname(_os.path.dirname(__file__))]

@@ -7,14 +7,17 @@ persisting). Filenames match what ``app.py`` writes, so the committed CSVs are
 picked up unchanged.
 """
 import os
-from datetime import datetime
+import re
+from datetime import date, datetime
 
 import pandas as pd
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEATHER_CACHE_DIR = os.path.join(_ROOT, 'weather_cache')
 VOLATILE_CACHE_DIR = os.path.join(WEATHER_CACHE_DIR, 'recent')
-VOLATILE_CACHE_DAYS = 7
+
+# ``<slug>_<start>_<end>_<kind>.csv``
+_RANGE_RE = re.compile(r'_(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})_[a-z_]+\.csv$')
 
 
 def as_date(value):
@@ -23,12 +26,15 @@ def as_date(value):
 
 
 def is_volatile_range(end):
-    """True for ranges running up to roughly now, whose data is still settling.
+    """True for ranges reaching into the current year, whose data still changes.
 
-    These are never served from the committed cache -- they would be stale within
-    a day -- so the API always refetches them.
+    These live in ``recent/`` and are rewritten daily by the warm-cache job.
+    Anything ending before Jan 1 is settled and lives in ``weather_cache/``
+    proper. Keying this on the calendar year (rather than "within N days of
+    today") matters at New Year: last year's Dec 31 baseline must land in the
+    permanent directory as soon as it is written, not in ``recent/`` for a week.
     """
-    return (datetime.today().date() - as_date(end)).days <= VOLATILE_CACHE_DAYS
+    return as_date(end) >= date(datetime.today().year, 1, 1)
 
 
 def get_cache_slug(city_name, lat, lon):
@@ -75,6 +81,66 @@ def prune_superseded(city_name, lat, lon, start, keep_end):
                 os.remove(os.path.join(VOLATILE_CACHE_DIR, name))
             except OSError:
                 pass
+
+
+def has_kinds(city_name, lat, lon, start, end, kinds):
+    """True if every requested kind is on disk for this range."""
+    return all(
+        os.path.exists(get_cache_path(city_name, lat, lon, start, end, kind))
+        for kind in kinds
+    )
+
+
+def prune_old_ranges(city_name, lat, lon, start, keep_end):
+    """Drop settled files for the same city and start date but an older end.
+
+    After New Year the warm-cache job writes a baseline ending one year later;
+    the previous one is kept only until then (the API falls back to it).
+    """
+    prefix = f'{get_cache_slug(city_name, lat, lon)}_{as_date(start):%Y-%m-%d}_'
+    keep_prefix = f'{prefix}{as_date(keep_end):%Y-%m-%d}_'
+    for name in os.listdir(WEATHER_CACHE_DIR):
+        match = _RANGE_RE.search(name)
+        if (name.startswith(prefix) and not name.startswith(keep_prefix)
+                and match and match.group(2) < f'{as_date(keep_end):%Y-%m-%d}'):
+            os.remove(os.path.join(WEATHER_CACHE_DIR, name))
+
+
+def prune_stale_recent(today=None):
+    """Drop ``recent/`` files from earlier years.
+
+    Once the year turns they are neither volatile (so the API never looks for
+    them there) nor rewritten by the warm-cache job.
+    """
+    if not os.path.isdir(VOLATILE_CACHE_DIR):
+        return
+    year_start = f'{(today or date.today()).year}-01-01'
+    for name in os.listdir(VOLATILE_CACHE_DIR):
+        match = _RANGE_RE.search(name)
+        if match and match.group(2) < year_start:
+            os.remove(os.path.join(VOLATILE_CACHE_DIR, name))
+
+
+def latest_recent_end(city_name, lat, lon, start, kinds):
+    """The newest end date for which ``recent/`` holds every kind, or None.
+
+    Lets the warm-cache job extend yesterday's current-year series instead of
+    re-downloading the whole year every day.
+    """
+    if not os.path.isdir(VOLATILE_CACHE_DIR):
+        return None
+    prefix = f'{get_cache_slug(city_name, lat, lon)}_{as_date(start):%Y-%m-%d}_'
+    ends = set()
+    for name in os.listdir(VOLATILE_CACHE_DIR):
+        match = _RANGE_RE.search(name)
+        if name.startswith(prefix) and match:
+            ends.add(match.group(2))
+    for end in sorted(ends, reverse=True):
+        end_date = datetime.strptime(end, '%Y-%m-%d').date()
+        if all(os.path.exists(os.path.join(
+                VOLATILE_CACHE_DIR, f'{prefix}{end}_{kind}.csv')) for kind in kinds):
+            return end_date
+    return None
 
 
 def read_kinds(city_name, lat, lon, start, end, kinds, parse_dates=None):

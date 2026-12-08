@@ -13,8 +13,10 @@ geocoder is built for app use, needs no key, and shares a vendor with the weathe
 data. ``app.py`` still uses geopy/Nominatim; that dependency now lives only in
 ``requirements-streamlit.txt``.
 """
+import math
 import os
 import time
+import unicodedata
 
 import pandas as pd
 import requests
@@ -25,6 +27,12 @@ CITY_CACHE_FILE = os.path.join(_ROOT, 'city_cache.csv')
 _GEOCODE_URL = 'https://geocoding-api.open-meteo.com/v1/search'
 _TIMEOUT = (5, 15)
 _RETRY_WAITS = (2.0, 6.0)
+
+# A live geocoding result this close to a cached city reuses that city's cache
+# entry. Geocoders disagree by a few km on where a city "is" (Nominatim and
+# Open-Meteo put Paris ~2 km apart), which is far below the reanalysis grid
+# the weather data comes from, so the cached data is the same place.
+_SAME_PLACE_KM = 15.0
 
 
 class GeocodeError(RuntimeError):
@@ -38,18 +46,61 @@ class GeocodeUnavailable(RuntimeError):
 def normalize_city_key(city_name):
     """Normalize a city name for cache lookups so 'Merida, mexico' and
     'merida mexico' resolve to the same cached entry."""
-    cleaned = "".join(c if c.isalnum() else ' ' for c in city_name.lower())
+    # Strip accents too, so 'São Paulo' finds the cached 'Sao Paulo'.
+    decomposed = unicodedata.normalize('NFKD', city_name.lower())
+    unaccented = "".join(c for c in decomposed if not unicodedata.combining(c))
+    cleaned = "".join(c if c.isalnum() else ' ' for c in unaccented)
     return " ".join(cleaned.split())
 
 
-def _lookup_cache(city_name):
+def _read_city_cache():
     if not os.path.exists(CITY_CACHE_FILE):
         return None
     cache = pd.read_csv(CITY_CACHE_FILE)
+    return None if cache.empty else cache
+
+
+def _canonical(cache, row):
+    """The first cached row at the same coordinates as ``row``.
+
+    ``city_cache.csv`` holds aliases ('Merida, mexico' and 'merida mexico' are
+    the same point). Weather cache files are keyed by name, so every alias has
+    to map to one name -- the first, which is the one the warm-cache job warms.
+    """
+    same = cache[(cache['lat'] == row['lat']) & (cache['lon'] == row['lon'])]
+    first = same.iloc[0] if not same.empty else row
+    return str(first['city']), float(first['lat']), float(first['lon'])
+
+
+def _lookup_cache(city_name):
+    """Return ``(canonical_name, lat, lon)`` for a cached name, or None."""
+    cache = _read_city_cache()
+    if cache is None:
+        return None
     match = cache[cache['city'].map(normalize_city_key) == normalize_city_key(city_name)]
     if match.empty:
         return None
-    return float(match.iloc[0]['lat']), float(match.iloc[0]['lon'])
+    return _canonical(cache, match.iloc[0])
+
+
+def _distance_km(lat1, lon1, lat2, lon2):
+    """Equirectangular approximation; plenty accurate at city scale."""
+    x = math.radians(lon2 - lon1) * math.cos(math.radians((lat1 + lat2) / 2))
+    y = math.radians(lat2 - lat1)
+    return 6371.0 * math.hypot(x, y)
+
+
+def _nearest_cached(lat, lon):
+    """The cached city within ``_SAME_PLACE_KM`` of a point, or None."""
+    cache = _read_city_cache()
+    if cache is None:
+        return None
+    distances = [_distance_km(lat, lon, float(r['lat']), float(r['lon']))
+                 for _, r in cache.iterrows()]
+    best = min(range(len(distances)), key=distances.__getitem__)
+    if distances[best] > _SAME_PLACE_KM:
+        return None
+    return _canonical(cache, cache.iloc[best])
 
 
 def _try_write_cache(city_name, lat, lon):
@@ -105,8 +156,14 @@ def _open_meteo_geocode(query):
     raise last_error
 
 
-def geocode(city_name):
-    """Return ``(lat, lon, from_cache)`` for a city name.
+def resolve(city_name):
+    """Return ``(cache_name, lat, lon, from_cache)`` for a city name.
+
+    ``cache_name`` is the name weather cache files are keyed by. For a cached
+    city it is the canonical cached spelling, so 'Paris, France' or 'paris'
+    reuse the files warmed for 'Paris' instead of triggering a live multi-decade
+    fetch. A name that is not cached is geocoded live; if it lands next to a
+    cached city that city is used, otherwise the typed name is.
 
     Raises GeocodeError if the name cannot be resolved, GeocodeUnavailable if the
     geocoding service is down or rate-limiting.
@@ -117,9 +174,18 @@ def geocode(city_name):
 
     cached = _lookup_cache(city_name)
     if cached is not None:
-        return cached[0], cached[1], True
+        return cached[0], cached[1], cached[2], True
 
     result = _open_meteo_geocode(city_name)
     lat, lon = float(result['latitude']), float(result['longitude'])
+    nearby = _nearest_cached(lat, lon)
+    if nearby is not None:
+        return nearby[0], nearby[1], nearby[2], True
     _try_write_cache(city_name, lat, lon)
-    return lat, lon, False
+    return city_name, lat, lon, False
+
+
+def geocode(city_name):
+    """Return ``(lat, lon, from_cache)`` for a city name. See ``resolve``."""
+    _, lat, lon, from_cache = resolve(city_name)
+    return lat, lon, from_cache

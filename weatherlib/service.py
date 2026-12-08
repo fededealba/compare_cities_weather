@@ -13,6 +13,12 @@ import pandas as pd
 from . import aggregate, cache
 from .openmeteo import fetch_daily, fetch_hourly, OpenMeteoError
 
+# Every kind a settled (pre-this-year) range needs to be served from disk.
+BASELINE_KINDS = ['monthly', 'records', 'precip_climatology', 'daytime', 'daytime_climatology']
+
+# How far behind today a warmed current-year series may be and still be served.
+MAX_RECENT_LAG_DAYS = 3
+
 
 def _iso(value):
     return cache.as_date(value).isoformat()
@@ -69,8 +75,9 @@ class _CityFetcher:
     same call; without this that would be two fetches of the same 15 years.
     """
 
-    def __init__(self, city, lat, lon):
+    def __init__(self, city, lat, lon, cache_name=None):
         self.city = city
+        self.cache_name = cache_name or city
         self.lat = lat
         self.lon = lon
         self._summaries = {}
@@ -88,6 +95,30 @@ class _CityFetcher:
             self._daytime[key] = self._load_daytime(start, end)
         return self._daytime[key]
 
+    def _recent_daily(self, start, end, kind):
+        """The newest warmed current-year series, if it is recent enough.
+
+        The warm-cache job lands hours into the day (GitHub often starts it
+        late), so a file ending exactly today usually does not exist yet. A
+        series a few days short beats re-downloading the whole year live.
+        """
+        newest = cache.latest_recent_end(self.cache_name, self.lat, self.lon, start, [kind])
+        if newest is None or (end - newest).days > MAX_RECENT_LAG_DAYS:
+            return None
+        cached = cache.read_kinds(self.cache_name, self.lat, self.lon, start, newest,
+                                  [kind], parse_dates={kind: ['date']})
+        return None if cached is None else cached[kind]
+
+    def precip_daily(self, start, end):
+        """This year's running rainfall total, one row per date."""
+        cached = self._recent_daily(start, end, 'precip_daily')
+        return cached if cached is not None else self.summaries(start, end)['precip_daily']
+
+    def daytime_daily(self, start, end):
+        """This year's daytime mean temperature, one row per date."""
+        cached = self._recent_daily(start, end, 'daytime_daily')
+        return cached if cached is not None else self.daytime(start, end)['daily']
+
     def _load_summaries(self, start, end):
         volatile = cache.is_volatile_range(end)
         # For volatile ranges the per-day accumulation is what the chart plots, so
@@ -96,7 +127,7 @@ class _CityFetcher:
         if volatile:
             kinds.append('precip_daily')
         cached = cache.read_kinds(
-            self.city, self.lat, self.lon, start, end, kinds,
+            self.cache_name, self.lat, self.lon, start, end, kinds,
             parse_dates={'precip_daily': ['date']},
         )
         if cached is not None:
@@ -121,7 +152,7 @@ class _CityFetcher:
         if volatile:
             kinds.append('daytime_daily')
         cached = cache.read_kinds(
-            self.city, self.lat, self.lon, start, end, kinds,
+            self.cache_name, self.lat, self.lon, start, end, kinds,
             parse_dates={'daytime_daily': ['date']},
         )
         if cached is not None:
@@ -143,15 +174,44 @@ class _CityFetcher:
         }
 
 
-def build_city_payload(city, lat, lon, start, end):
+def _settled_end(cache_name, lat, lon, start, end, today):
+    """Swap last year's Dec 31 for the year before's while the new one is warmed.
+
+    After New Year the warm-cache job adds the extra year to every city's
+    baseline a few cities per day (Open-Meteo's free tier cannot take them all
+    at once). Until a city's turn comes, the default range would be a live
+    multi-decade fetch from Vercel, which Open-Meteo usually rate-limits, so
+    serve the previous baseline instead. Returns ``(end, note_or_None)``.
+    """
+    end = cache.as_date(end)
+    last_year_end = date(today.year - 1, 12, 31)
+    previous_end = date(today.year - 2, 12, 31)
+    if (end != last_year_end
+            or cache.has_kinds(cache_name, lat, lon, start, end, BASELINE_KINDS)
+            or previous_end <= cache.as_date(start)
+            or not cache.has_kinds(cache_name, lat, lon, start, previous_end, BASELINE_KINDS)):
+        return end, None
+    note = (f"{end.year} data for this city is still being added; "
+            f"showing {cache.as_date(start).year}-{previous_end.year} for now.")
+    return previous_end, note
+
+
+def build_city_payload(city, lat, lon, start, end, cache_name=None):
     """Return the full JSON-serialisable payload for a single city.
+
+    ``city`` is the name shown to the user; ``cache_name`` (default ``city``) is
+    the canonical name cache files are keyed by -- see ``geocode.resolve``.
 
     Raises OpenMeteoError only when the core monthly/records data cannot be
     obtained; softer failures (daytime series, current-year comparison) are
     collected in ``warnings`` and the corresponding fields come back null.
     """
-    fetcher = _CityFetcher(city, lat, lon)
+    fetcher = _CityFetcher(city, lat, lon, cache_name)
     warnings = []
+
+    end, note = _settled_end(fetcher.cache_name, lat, lon, start, end, datetime.today().date())
+    if note:
+        warnings.append(note)
 
     core = fetcher.summaries(start, end)
     monthly = core['monthly']
@@ -186,15 +246,15 @@ def build_city_payload(city, lat, lon, start, end):
 
     if cy_end > cy_start:
         try:
-            this_year = fetcher.daytime(cy_start, cy_end)
-            current['daytimeThisYear'] = _daily_series(this_year['daily'], 'daytime_temperature', 't')
+            current['daytimeThisYear'] = _daily_series(
+                fetcher.daytime_daily(cy_start, cy_end), 'daytime_temperature', 't',
+            )
         except OpenMeteoError as exc:
             warnings.append(str(exc))
 
         try:
-            this_year_sum = fetcher.summaries(cy_start, cy_end)
             current['precipThisYear'] = _daily_series(
-                this_year_sum['precip_daily'], 'accumulated_precipitation', 'acc',
+                fetcher.precip_daily(cy_start, cy_end), 'accumulated_precipitation', 'acc',
             )
         except OpenMeteoError as exc:
             warnings.append(str(exc))

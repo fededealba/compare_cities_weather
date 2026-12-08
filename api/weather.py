@@ -35,10 +35,13 @@ def run(params):
             lat, lon = float(params['lat']), float(params['lon'])
         except ValueError:
             raise BadRequest("'lat' and 'lon' must be numbers.")
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise BadRequest("'lat' must be within ±90 and 'lon' within ±180.")
+        cache_name = city
     else:
-        lat, lon, _ = geocode.geocode(city)
+        cache_name, lat, lon, _ = geocode.resolve(city)
 
-    return service.build_city_payload(city, lat, lon, start, end)
+    return service.build_city_payload(city, lat, lon, start, end, cache_name=cache_name)
 
 
 class handler(BaseHTTPRequestHandler):
